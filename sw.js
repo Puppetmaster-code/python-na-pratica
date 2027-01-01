@@ -1,6 +1,6 @@
 // Modo sem internet. VERSION é preenchida por build-site.cjs a partir do conteúdo dos arquivos.
-const VERSION = 'pnp-app-82622a31da', PY = 'pnp-py-0.29.5', CDN = 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/';
-const FILES = ['./', 'index.html', 'style.css', 'lessons.js', 'app.js', 'pwa.js', 'worker.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+const VERSION = 'pnp-app-69bc1afcfd', PY = 'pnp-py-0.29.5', CDN = 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/';
+const FILES = ['./', 'index.html', 'style.css', 'lessons.js', 'bugs.js', 'app.js', 'pwa.js', 'worker.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('pnp-') && x !== VERSION && x !== PY).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 // O Python tem 11 MB: é guardado no primeiro uso e não é baixado de novo quando só as aulas mudam.

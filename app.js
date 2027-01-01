@@ -58,7 +58,7 @@ const boot = () => { if (wk) return; wkReady = false;
     const j = job; job = null; j.done(d.res);
   }; };
 const pyFail = m => { console.error('Python:', m); wk?.terminate(); wk = null; if (job) { clearTimeout(job.t); const j = job; job = null; j.done({ out: '', err: 'SemPython', msg: m }); } };
-const runPy = (code, tests = []) => new Promise(done => { boot(); job = { id: ++seq, done, t: setTimeout(() => pyFail('demorou demais'), 90000) }; wk ? wk.postMessage({ id: job.id, code, tests }) : pyFail('indisponível'); });
+const runPy = (code, tests = [], trace = false) => new Promise(done => { boot(); job = { id: ++seq, done, t: setTimeout(() => pyFail('demorou demais'), 90000) }; wk ? wk.postMessage({ id: job.id, code, tests, trace }) : pyFail('indisponível'); });
 const ERR = {
   NameError: m => `O Python não conhece o nome ${/'(.+?)'/.exec(m)?.[1] || 'usado'}. Confira se escreveu igual, se criou antes ou se faltaram aspas em um texto.`,
   SyntaxError: () => 'Há algo escrito fora da regra. Confira parênteses, aspas, vírgulas e os dois-pontos no fim de if, else e for.',
@@ -84,6 +84,30 @@ const bindEditor = (onText, id = 'code') => { const t = $('#' + id); if (!t) ret
   t.addEventListener('input', () => { const v = t.value.replace(/[“”„]/g, '"').replace(/[‘’]/g, "'").replace(/[–—]/g, '-').replace(/\u00a0/g, ' '); if (v !== t.value) { const p = t.selectionStart; t.value = v; t.setSelectionRange(p, p); } onText(v); });
   document.querySelectorAll('[data-sym]').forEach(b => { b.addEventListener('pointerdown', e => e.preventDefault()); b.addEventListener('click', () => { t.focus(); insert(t, +b.dataset.sym ? SYM[b.dataset.sym] : '    '); }); }); };
 
+// ---------- passo a passo ----------
+// Mostra, em box, a linha que vai rodar e as variáveis naquele momento. btns ficam travados enquanto o Python trabalha.
+const LINES = code => code.replace(/\s+$/, '').split('\n');
+const walk = async (box, code, btns) => {
+  if (!code.trim()) return say('Escreva o código antes.');
+  btns.forEach(b => b.disabled = true); const st = $('#pyst'); if (st) st.textContent = wkReady ? 'Preparando os passos…' : wkMsg;
+  const r = await runPy(code, [], true); btns.forEach(b => b.disabled = false); if (!box.isConnected) return;
+  if ($('#pyst')) $('#pyst').textContent = ''; box.hidden = false;
+  if (!r.steps?.length) { box.className = 'res no'; box.innerHTML = `<h3>${r.err ? 'O código parou' : 'Nada para mostrar'}</h3><p>${esc(r.err ? errText(r) : 'Não há nenhuma linha para rodar.')}</p>`; return; }
+  const N = r.steps.length, out = [...r.out]; let i = 0;
+  box.className = 'res'; box.innerHTML = `<h3>Passo a passo</h3><ol class="lines">${LINES(code).map((l, n) => `<li data-n="${n + 1}"><span>${n + 1}</span><code>${esc(l) || ' '}</code></li>`).join('')}</ol>
+    <p data-w="now" aria-live="polite"></p><div class="row"><button data-w="prev">Voltar</button><button class="go" data-w="next">Avançar</button><small data-w="pos"></small></div><div data-w="vars"></div><div data-w="out"></div>`;
+  const el = k => box.querySelector(`[data-w=${k}]`);
+  const paint = () => { const s = r.steps[i], was = new Map(i ? r.steps[i - 1].v : []), last = i === N - 1, bad = last && r.err;
+    const diff = s.v.filter(([k, v]) => i && was.get(k) !== v).map(([k]) => k), line = bad ? r.line : s.l;
+    box.querySelectorAll('.lines li').forEach(x => { x.className = +x.dataset.n === line ? (bad ? 'bad' : 'on') : ''; });
+    el('now').textContent = bad ? errText(r) : r.cut && last ? `Parei depois de ${N} passos. Se o código deveria acabar antes, pode haver uma repetição sem fim.` : last ? 'O programa terminou.' : `Agora vai rodar a linha ${s.l}.${diff.length ? ` O que acabou de mudar: ${diff.join(', ')}.` : ''}`;
+    el('pos').textContent = `Passo ${i + 1} de ${N}`; el('prev').disabled = !i; el('next').disabled = last;
+    el('vars').innerHTML = s.v.length ? `<table><thead><tr><th>Variável</th><th>Valor agora</th></tr></thead><tbody>${s.v.map(([k, v]) => `<tr class="${diff.includes(k) ? 'new' : ''}"><td class="mono">${esc(k)}</td><td class="mono">${esc(v)}</td></tr>`).join('')}</tbody></table>` : '<small>Nenhuma variável criada ainda.</small>';
+    const o = out.slice(0, s.o).join(''); el('out').innerHTML = o ? `<small>Na tela</small><div class="out">${esc(o)}</div>` : ''; };
+  el('prev').onclick = () => { i--; paint(); }; el('next').onclick = () => { i++; paint(); };
+  paint(); box.scrollIntoView({ block: 'nearest' });
+};
+
 // ---------- Claude (só quando a pessoa toca no botão) ----------
 let ai = null;
 const ask = async (box, prompt) => { box.innerHTML = '<h3>Claude</h3><p class="t">Pensando…</p>'; box.hidden = false; const p = box.querySelector('.t');
@@ -102,7 +126,41 @@ const next = () => { S.i++; if (S.i >= S.q.length && S.mode === 'aula' && !doneL
 const settle = (ok, help) => { const t = S.q[S.i]; t.done = ok ? 1 : 2; if (t.again) return; S.tot++; if (ok) S.ok++; grade(t.id, ok, help); if (!ok) { const r = task(t.id, t.v, 1), e = S.q.findIndex(x => x.exp); e < 0 ? S.q.push(r) : S.q.splice(e, 0, r); } };
 const after = (q, ok, given) => `<div class="res ${ok ? 'ok' : 'no'}" id="fb"><h3>${ok ? 'Certo' : 'Ainda não'}</h3>${given ? `<p>Resposta: <b class="out">${esc(given)}</b></p>` : ''}<p>${esc(q.w)}</p>${ok ? '' : '<small>Esta pergunta volta no fim e também amanhã.</small>'}</div><div class="row"><button class="go" id="next">Continuar</button></div>`;
 
+// ---------- caça ao erro ----------
+// Cada caso resolvido vira um registro b-<id>, separado dos conceitos (c-) e das aulas (l-).
+const BUG = id => BUGS.find(b => b.id === id), solved = b => !!DB['b-' + b.id]?.done;
+const nextBug = () => BUGS.find(b => !solved(b) && doneL(b.need)) || BUGS.find(b => !solved(b));
+const startBug = id => open({ mode: 'caso', q: [{ bug: id, step: 'find', miss: [], code: BUG(id).s, hints: 0, tries: 0 }], i: 0 });
+const hunt = () => {
+  const t = S.q[0], b = BUG(t.bug), no = BUGS.indexOf(b) + 1, find = t.step === 'find', fix = t.step === 'fix', end = t.step === 'end';
+  const code = find || (end && !t.sol) ? LINES(find ? b.s : t.code) : LINES(t.sol && end ? b.sol : b.s);
+  const lines = `<ol class="lines ${find ? 'tap' : ''}">${code.map((l, n) => { const bad = find && t.miss.includes(n + 1); return `<li class="${bad ? 'miss' : ''}">${find ? `<button data-l="${n + 1}" ${bad ? 'disabled' : ''} aria-label="Linha ${n + 1}: ${esc(l.trim())}">` : ''}<span>${n + 1}</span><code>${esc(l)}</code>${find ? '</button>' : ''}</li>`; }).join('')}</ol>`;
+  const nb = end && nextBug();
+  app.innerHTML = `<div class="bar"><button class="ghost" id="quit">Sair</button><div role="progressbar" aria-label="Andamento do caso" aria-valuenow="${find ? 0 : fix ? 50 : 100}" aria-valuemin="0" aria-valuemax="100"><i style="width:${find ? 0 : fix ? 50 : 100}%"></i></div><small>Caso ${no} de ${BUGS.length}</small></div><div class="card"><h2>${esc(b.name)}</h2><p>${esc(b.q)}</p>
+    ${find ? `<h3>Qual linha tem o defeito? Toque nela.</h3>${lines}${t.miss.length ? `<p role="status">A linha ${t.miss.at(-1)} está certa. Rode o código ou use o Passo a passo para investigar.</p>` : ''}` : fix ? `<h3>${t.shown ? 'O defeito está' : 'Isso, o defeito está'} na linha ${b.l.join(' e na linha ')}. Agora corrija.</h3>${editor(t.code)}` : lines}
+    ${end ? `<div class="res ${t.sol ? 'no' : 'ok'}" id="fb"><h3>${t.sol ? 'Esta é uma solução' : 'Caso resolvido'}</h3><p>${esc(b.w)}</p></div>${t.out ? `<div class="res"><h3>Na tela</h3><div class="out">${esc(t.out)}</div></div>` : ''}<div class="row">${nb ? '<button class="go" id="nx">Próximo caso</button>' : ''}<button id="all">Ver os casos</button></div>`
+    : `<div class="row">${fix ? '<button class="go" id="run">Rodar e conferir</button>' : '<button id="run">Rodar</button>'}<button id="walk">Passo a passo</button>${fix ? '<button id="hint">Dica</button>' : ''}${find && t.miss.length > 1 ? '<button class="ghost" id="show">Mostrar a linha</button>' : ''}${fix && t.tries > 1 ? '<button class="ghost" id="sol">Ver resposta</button>' : ''}</div><small id="pyst"></small>
+      <div class="res ${find ? '' : 'no'}" id="fb" ${t.msg || (find && t.out) ? '' : 'hidden'}>${find ? '<h3>Na tela</h3>' : '<h3>Ainda não</h3>'}${t.msg ? `<p>${esc(t.msg)}</p>` : ''}${t.out ? `${find ? '' : '<small>Na tela</small>'}<div class="out">${esc(t.out)}</div>` : ''}</div>
+      <div class="res" id="tips" ${fix && t.hints ? '' : 'hidden'}><h3>Dicas</h3>${b.h.slice(0, t.hints).map(h => `<p>${esc(h)}</p>`).join('')}</div><div class="res" id="walkb" hidden></div>`}</div>`;
+  const again = () => { const y = scrollY; draw(1); scrollTo(0, y); }, toFix = shown => { Object.assign(t, { step: 'fix', shown, msg: '', out: '' }); draw(); };
+  const finish = sol => { Object.assign(t, { step: 'end', sol }); const old = DB['b-' + b.id]; if (!old?.done || (old.sol && !sol)) put('b-' + b.id, { done: day(), miss: t.miss.length, sol }); tick(!sol && !t.shown && !t.miss.length); draw(); };
+  $('#quit').onclick = quit;
+  if (end) { $('#all').onclick = () => { S = null; if (location.hash === '#casos') draw(); else location.hash = '#casos'; }; if (nb) $('#nx').onclick = () => startBug(nb.id); return; }
+  const btns = ['#run', '#walk', '#sol', '#show'].map(s => $(s)).filter(Boolean), src = () => find ? b.s : t.code;
+  $('#walk').onclick = () => walk($('#walkb'), src(), btns);
+  $('#run').onclick = async () => { if (!src().trim()) return say('Escreva o código antes de rodar.'); btns.forEach(x => x.disabled = true); $('#pyst').textContent = wkReady ? 'Rodando…' : wkMsg;
+    const step = t.step, r = await runPy(src(), fix ? b.t : []); if (S?.q[0] !== t || t.step !== step) return; t.out = r.out; t.msg = r.err ? errText(r) : r.fail || '';
+    if (fix && !t.msg) return finish(false);
+    if (fix && r.err !== 'SemPython') t.tries++;
+    again(); $('#fb')?.scrollIntoView({ block: 'nearest' }); };
+  if (find) { app.querySelectorAll('[data-l]').forEach(x => x.onclick = () => { const n = +x.dataset.l; if (b.l.includes(n)) return toFix(false); t.miss.push(n); again(); }); if ($('#show')) $('#show').onclick = () => toFix(true); return; }
+  bindEditor(v => t.code = v);
+  $('#hint').onclick = () => { if (t.hints >= b.h.length) return say('As dicas acabaram. Use o Passo a passo para ver o que falta.'); t.hints++; again(); };
+  if ($('#sol')) $('#sol').onclick = () => { t.out = ''; finish(true); };
+};
+
 const study = () => {
+  if (S.mode === 'caso') return hunt();
   const end = S.i >= S.q.length, t = S.q[S.i], pct = Math.round(S.i / S.q.length * 100);
   const bar = `<div class="bar"><button class="ghost" id="quit">Sair</button><div role="progressbar" aria-label="Andamento" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div><small>${Math.min(S.i + 1, S.q.length)} de ${S.q.length}</small></div>`;
   if (end) { const l = S.mode === 'aula' && LESSONS[S.n - 1], d = due().length;
@@ -110,8 +168,9 @@ const study = () => {
     $('#quit').onclick = quit; if (d) $('#more').onclick = () => startCards('rev', due()); return; }
   if (t.exp) return explain(bar, t);
   const it = ITEMS[t.id];
-  if (t.read) { app.innerHTML = `${bar}<div class="card"><h2>${esc(it.name)}</h2><p>${it.p}</p><pre>${esc(it.c)}</pre><div class="res" id="fb" hidden></div><div class="row"><button class="go" id="next">Entendi</button><button id="demo">Rodar exemplo</button><small id="pyst"></small></div></div>`;
-    $('#demo').onclick = async e => { const b = e.target; b.disabled = true; if (!wkReady) $('#pyst').textContent = wkMsg; const r = await runPy(it.c); b.disabled = false; const f = $('#fb'); if (!f || S?.q[S.i] !== t) return; $('#pyst').textContent = ''; f.hidden = false; f.innerHTML = `<h3>Na tela</h3><div class="out">${esc(r.err ? errText(r) : r.out)}</div>`; };
+  if (t.read) { app.innerHTML = `${bar}<div class="card"><h2>${esc(it.name)}</h2><p>${it.p}</p><pre>${esc(it.c)}</pre><div class="res" id="fb" hidden></div><div class="row"><button class="go" id="next">Entendi</button><button id="demo">Rodar exemplo</button><button id="walk">Passo a passo</button><small id="pyst"></small></div></div>`;
+    $('#walk').onclick = () => walk($('#fb'), it.c, [$('#walk'), $('#demo')]);
+    $('#demo').onclick = async e => { const b = [e.target, $('#walk')]; b.forEach(x => x.disabled = true); if (!wkReady) $('#pyst').textContent = wkMsg; const r = await runPy(it.c); b.forEach(x => x.disabled = false); const f = $('#fb'); if (!f || S?.q[S.i] !== t) return; $('#pyst').textContent = ''; f.hidden = false; f.className = 'res'; f.innerHTML = `<h3>Na tela</h3><div class="out">${esc(r.err ? errText(r) : r.out)}</div>`; };
   } else { const q = it.qs[t.v], head = `${bar}<div class="card">${t.again ? '<small>De novo, para fixar</small>' : S.mode === 'aula' ? '' : `<small>${esc(LESSONS[it.l - 1].name)}: ${esc(it.name)}</small>`}<h2 style="font-size:24px">${esc(q.q)}</h2>${q.c ? `<pre>${esc(q.c)}</pre>` : ''}`;
     if (q.k === 'mc') { const mono = /[=()%*]/.test(q.a[0]) ? ' mono' : '';
       app.innerHTML = `${head}<div class="opts">${t.ord.map(x => `<button class="${mono} ${t.done ? (x === 0 ? 'right' : x === t.pick ? 'wrong' : '') : ''}" data-x="${x}" ${t.done ? 'disabled' : ''}>${esc(q.a[x])}</button>`).join('')}</div>${t.done ? after(q, t.done === 1) : ''}</div>`;
@@ -152,18 +211,22 @@ const V = {
     if (d) $('#rev').onclick = () => startCards('rev', due()); if (nx) $('#les').onclick = () => startLesson(nx.n); },
   aulas() { app.innerHTML = `<div class="wrap stack"><h1>Aulas</h1><ul class="list">${LESSONS.map(l => `<li><button class="les" data-n="${l.n}"><span class="big">${l.n}</span><span><b>${esc(l.name)}</b><small>${esc(l.goal)}</small></span><small>${doneL(l.n) ? 'Refazer' : 'Começar'}</small></button></li>`).join('')}</ul><p class="soft">Próximas etapas, ainda não escritas: arquivos e planilhas, banco de dados, Git e testes.</p></div>`;
     app.querySelectorAll('[data-n]').forEach(b => b.onclick = () => startLesson(+b.dataset.n)); },
-  treino() { const m = missed(); app.innerHTML = `<div class="wrap stack"><h1>Treino livre</h1><p class="soft">Escreva o que quiser e rode. Use só dados inventados, nunca de cliente.</p>${editor(FREE, 'free')}<div class="row"><button class="go" id="run">Rodar</button>${m.length ? `<button id="err">Treinar ${plural(m.length, 'erro', 'erros')}</button>` : ''}<small id="pyst"></small></div><div class="res" id="fb" hidden></div></div>`;
+  casos() { const n = BUGS.filter(solved).length; app.innerHTML = `<div class="wrap stack"><h1>Caça ao erro</h1><p class="soft">Cada programa roda, mas faz a coisa errada. Ache a linha, corrija e entenda o motivo. ${plural(n, 'caso resolvido', 'casos resolvidos')} de ${BUGS.length}.</p><ul class="list">${BUGS.map((b, i) => `<li><button class="les" data-b="${b.id}"><span class="big">${i + 1}</span><span><b>${esc(b.name)}</b><small>Usa a aula ${b.need}: ${esc(LESSONS[b.need - 1].name)}</small></span><small>${solved(b) ? 'Refazer' : doneL(b.need) ? 'Resolver' : 'Depois da aula'}</small></button></li>`).join('')}</ul></div>`;
+    app.querySelectorAll('[data-b]').forEach(x => x.onclick = () => startBug(x.dataset.b)); },
+  treino() { const m = missed(), nb = nextBug(), nS = BUGS.filter(solved).length; app.innerHTML = `<div class="wrap stack"><h1>Treino</h1><section class="res"><h3>Caça ao erro</h3><p>Um programa com defeito. Você acha a linha e corrige. ${nS} de ${BUGS.length} resolvidos.</p><div class="row">${nb ? `<button class="go" id="bug">${nS ? 'Próximo caso' : 'Começar'}</button>` : ''}<button class="ghost" id="bugs">Ver os casos</button></div></section><h2>Treino livre</h2><p class="soft">Escreva o que quiser e rode. Use só dados inventados, nunca de cliente.</p>${editor(FREE, 'free')}<div class="row"><button class="go" id="run">Rodar</button><button id="walk">Passo a passo</button>${m.length ? `<button id="err">Treinar ${plural(m.length, 'erro', 'erros')}</button>` : ''}<small id="pyst"></small></div><div class="res" id="fb" hidden></div></div>`;
     bindEditor(v => FREE = v, 'free');
+    if (nb) $('#bug').onclick = () => startBug(nb.id); $('#bugs').onclick = () => { location.hash = '#casos'; };
+    $('#walk').onclick = () => walk($('#fb'), FREE, [$('#walk'), $('#run')]);
     if (m.length) $('#err').onclick = () => startCards('erros', m);
-    $('#run').onclick = async e => { const b = e.target; b.disabled = true; $('#pyst').textContent = wkReady ? 'Rodando…' : wkMsg; const r = await runPy(FREE); b.disabled = false; const f = $('#fb'); if (S || !f || !$('#free')) return; $('#pyst').textContent = ''; f.hidden = false; f.className = 'res' + (r.err ? ' no' : ''); f.innerHTML = `<h3>${r.err ? 'O código parou' : 'Na tela'}</h3>${r.err ? `<p>${esc(errText(r))}</p>` : ''}<div class="out">${esc(r.out || (r.err ? '' : 'Rodou, mas nada foi mostrado. Use print para ver um valor.'))}</div>`; }; },
+    $('#run').onclick = async e => { const b = [e.target, $('#walk')]; b.forEach(x => x.disabled = true); $('#pyst').textContent = wkReady ? 'Rodando…' : wkMsg; const r = await runPy(FREE); b.forEach(x => x.disabled = false); const f = $('#fb'); if (S || !f || !$('#free')) return; $('#pyst').textContent = ''; f.hidden = false; f.className = 'res' + (r.err ? ' no' : ''); f.innerHTML = `<h3>${r.err ? 'O código parou' : 'Na tela'}</h3>${r.err ? `<p>${esc(errText(r))}</p>` : ''}<div class="out">${esc(r.out || (r.err ? '' : 'Rodou, mas nada foi mostrado. Use print para ver um valor.'))}</div>`; }; },
   progresso() { const c = cards(), days = Object.keys(DB).filter(k => k.startsWith('d-')), n = days.reduce((a, k) => a + DB[k].n, 0), ok = days.reduce((a, k) => a + DB[k].ok, 0);
     app.innerHTML = `<div class="wrap stack"><h1>Progresso</h1>${c.length ? `<div class="facts"><p><span class="big">${LESSONS.filter(l => doneL(l.n)).length} de ${LESSONS.length}</span>aulas concluídas</p><p><span class="big">${n ? Math.round(ok / n * 100) : 0}%</span>de acerto em ${plural(n, 'resposta', 'respostas')}</p><p><span class="big">${days.length}</span>${days.length === 1 ? 'dia de estudo' : 'dias de estudo'}</p></div><table><thead><tr><th>Conceito</th><th class="n">Intervalo</th><th class="n">Volta</th></tr></thead><tbody>${c.sort((a, b) => a.due < b.due ? -1 : 1).map(x => `<tr><td>${esc(ITEMS[x.id].name)}${x.bad ? '<br><small>errou na última vez</small>' : ''}</td><td class="n">${GN[x.step]}</td><td class="n">${when(x.due)}</td></tr>`).join('')}</tbody></table>` : '<p class="soft">Seus conceitos aparecem aqui depois da primeira aula, com a data em que cada um volta.</p>'}<p><small>${synced ? 'Salvo na sua conta: continua no celular e no computador.' : 'Salvo só neste aparelho.'}</small></p></div>`; } };
 const view = () => { const h = location.hash.slice(1); return V[h] ? h : 'hoje'; };
-const draw = stay => { document.body.classList.toggle('study', !!S); if (S) study(); else { document.querySelectorAll('nav a').forEach(a => a.hash === '#' + view() ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')); V[view()](); } if (!stay) scrollTo(0, 0); };
+const draw = stay => { document.body.classList.toggle('study', !!S); if (S) study(); else { document.querySelectorAll('nav a').forEach(a => a.hash === '#' + (view() === 'casos' ? 'treino' : view()) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')); V[view()](); } if (!stay) scrollTo(0, 0); };
 addEventListener('hashchange', () => { S = null; draw(); });
 
 // ---------- início ----------
-const hot = window.claude?.hot, begin = d => { if (d?.S && d.S.q.every(t => t.exp || ITEMS[t.id])) S = d.S; if (d?.FREE) FREE = d.FREE; draw(); if (S) boot(); };
+const hot = window.claude?.hot, begin = d => { if (d?.S && d.S.q.every(t => t.exp || ITEMS[t.id] || BUG(t.bug))) S = d.S; if (d?.FREE) FREE = d.FREE; draw(); if (S) boot(); };
 hot?.snapshot?.(() => ({ S, FREE })); hot?.ready ? hot.ready(begin) : begin(hot?.data);
 const quiet = () => { if (!S && view() !== 'treino') draw(1); };
 if (window.claude?.use) {

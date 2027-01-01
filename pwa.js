@@ -26,6 +26,7 @@ const clean = (id, v) => {
   if (/^c-\w+$/.test(id)) return int(v.n) && int(v.ok) && int(v.step) && v.step < 9 && date(v.due) ? { n: v.n, ok: v.ok, bad: !!v.bad, step: v.step, due: v.due, at: v.at } : null;
   if (/^l-\d+$/.test(id)) return date(v.done) ? { done: v.done, at: v.at } : null;
   if (/^d-\d{4}-\d{2}-\d{2}$/.test(id)) return int(v.n) && int(v.ok) ? { n: v.n, ok: v.ok, at: v.at } : null;
+  if (/^b-\w+$/.test(id)) return date(v.done) && int(v.miss) ? { done: v.done, miss: v.miss, sol: !!v.sol, at: v.at } : null;
   return null;
 };
 $('#load').onclick = () => $('#file').click();
